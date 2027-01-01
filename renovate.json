@@ -5,7 +5,7 @@
     "helpers:pinGitHubActionDigests"
   ],
   "semanticCommits": "enabled",
-  "rebaseWhen": "conflicted",
+  "rebaseWhen": "behind-base-branch",
   "customManagers": [
     {
       "customType": "regex",
@@ -45,14 +45,15 @@
       ]
     },
     {
-      "description": "Patch and minor bumps land unattended once the image builds and every binary still runs. Majors always wait for a human.",
+      "description": "Patch, minor and digest bumps land unattended once the image builds and every binary still runs. Majors always wait for a human. Digest is here for oh-my-zsh, tracked by commit: the toolchain is one grouped PR, and a group automerges only when every update in it may, so leaving digest out holds back the whole week.",
       "matchManagers": [
         "custom.regex",
         "dockerfile"
       ],
       "matchUpdateTypes": [
         "patch",
-        "minor"
+        "minor",
+        "digest"
       ],
       "automerge": true,
       "platformAutomerge": true
