@@ -23,7 +23,7 @@ Design decisions that follow from that:
 - **Secrets are injected as environment variables**, never baked into the image
   or committed, and never written into home. The entrypoint rebuilds them on
   every boot outside the persisted volumes -- forwarded tokens and the GitHub
-  key under `/run/afkd`, the ntfy hooks in Claude Code's managed
+  and signing keys under `/run/afkd`, the ntfy hooks in Claude Code's managed
   settings -- so unsetting one on the deployment removes it from the box. Each
   is written `0600` under a `umask` so it is never briefly world-readable, and
   values interpolated into the notification hooks are shell-quoted rather than
@@ -45,6 +45,14 @@ Design decisions that follow from that:
   which is a limit rather than a privilege. It is still not a sandbox: anyone who can log in has full control
   of the container, through `sudo`. Don't expose port 22 to the internet without a firewall,
   and don't share a box with people you wouldn't hand those credentials to.
+- **A commit signing key signs for anything on the box.** With
+  `GIT_SIGNING_KEY` set, every process running as dev can make commits that
+  GitHub shows as Verified and yours. That adds little to what the box can
+  already do -- `GH_TOKEN` and `GITHUB_SSH_KEY` already push as you -- but a
+  Verified badge from a box no longer means a
+  person was at the keyboard. Revoke it by deleting it from GitHub's signing
+  keys; give it a key of its own rather than `GITHUB_SSH_KEY`'s to revoke one
+  without the other.
 - **The dotfiles sync runs your repo's code.** Once you have run
   `chezmoi init` on the box, it pulls and applies that repo on every boot, as
   dev and with `GH_TOKEN`, and a repo can carry scripts chezmoi runs on apply.

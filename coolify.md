@@ -64,10 +64,32 @@ not deploy while it is empty; the rest are optional and start out blank.
 | `GIT_USER_NAME` | Recommended | Git author name. No default — unset means git refuses to commit until you set it on the box |
 | `GIT_USER_EMAIL` | Recommended | Git author email. Same as above |
 | `GITHUB_SSH_KEY` | No | Private SSH key for GitHub access, either a raw PEM key or base64-encoded (`base64 < ~/.ssh/afkd-github \| tr -d '\n'`) — the entrypoint detects which. Needed because some GitHub orgs restrict fine-grained PATs (e.g. max token lifetime), so `GH_TOKEN` alone can't clone their repos. Add the matching public key to [GitHub SSH keys](https://github.com/settings/ssh/new) |
+| `GIT_SIGNING_KEY` | No | Private SSH key that signs every commit and tag made on the box, in the same formats as `GITHUB_SSH_KEY` and without a passphrase. Unset means commits are unsigned. See [Signed commits](#signed-commits) |
 | `BOX_NAME` | No | Which box this is, when you run [several](ssh.md#several-boxes). Becomes the hostname the prompt, tmux and herdr show, and is appended to the ntfy titles: "Claude needs you (work)". Default `afkd`. Up to 63 lowercase letters, digits and hyphens — a longer name stops the box from being created |
 
 `.env.example` at the repo root lists every variable the image reads, including
 the agent credentials and the optional ntfy notifications not shown here.
+
+## Signed commits
+
+A repo whose rules require verified signatures blocks every PR whose commits
+are unsigned, and an agent working on the box alone has no laptop agent to
+sign with. `GIT_SIGNING_KEY` gives the box a key of its own:
+
+1. Set `GIT_SIGNING_KEY` to a private SSH key with no passphrase. To reuse the
+   GitHub key, give it the same value as `GITHUB_SSH_KEY`; a separate key can
+   be revoked without cutting off git access.
+2. Redeploy. The container log prints the key's public half:
+   `commit signing key SHA256:... - add it on GitHub as a Signing Key ...`.
+3. Add that public key at [GitHub SSH keys](https://github.com/settings/ssh/new)
+   with **Key type: Signing Key**. A key already there for authentication
+   needs adding again for signing. Until then, GitHub shows the box's commits
+   as Unverified.
+
+GitHub verifies a commit only when its email is a verified one on the
+account, so set `GIT_USER_EMAIL` to one. The settings go in the system git
+config, so a `~/.gitconfig` that sets its own signing key or
+`commit.gpgsign` still wins.
 
 ## Ports
 
