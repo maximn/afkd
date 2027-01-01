@@ -1,12 +1,17 @@
 name: PR title
 
-# The repo squash-merges, so the title is the commit message on main. `edited` is the type that matters and the reason this is its own
-# workflow: a title fixed after the fact does not re-run anything triggered by
-# `synchronize`, and adding `edited` to CI's triggers would rebuild the image
-# on both architectures every time someone touched the description.
+# The repo squash-merges, so the title is the commit message on main. `edited`
+# is the reason this is its own workflow: a title fixed after the fact does not
+# re-run anything triggered by `synchronize`, and adding `edited` to CI's
+# triggers would rebuild the image every time someone touched the description.
+#
+# `synchronize` is here too because the check is required and GitHub reports
+# required checks per head commit. Without it, any push to an open PR -- an
+# update from main, a Renovate rebase -- leaves the new head with no title
+# check, and the PR can never merge, auto-merge included.
 on:
   pull_request:
-    types: [opened, reopened, edited]
+    types: [opened, reopened, edited, synchronize]
 
 concurrency:
   group: pr-title-${{ github.event.pull_request.number }}
