@@ -79,8 +79,10 @@
       "groupName": "herdr"
     },
     {
+      "description": "herdr and corepack are pre-1.0, so a 0.x minor is a breaking change in practice - herdr ships weekly, and corepack 0.35.0 put its breaking changes in a minor. The bumps worth eyeballing.",
       "matchDepNames": [
-        "herdrdev/herdr"
+        "herdrdev/herdr",
+        "corepack"
       ],
       "matchUpdateTypes": [
         "minor"
