@@ -71,8 +71,11 @@ merge.
 
 Tool versions live in `ARG`s in the `Dockerfile`, each with a `# renovate:`
 annotation directly above it, and each `ARG` sits immediately above the `RUN`
-that consumes it so a bump invalidates one layer. Renovate opens the bump PRs;
-CI proves the bumped image still boots. Don't replace a pin with `latest`.
+that consumes it so a bump invalidates one layer. Renovate opens one grouped
+toolchain PR a week; CI proves the bumped image still boots. Patch and minor
+bumps at least three days old merge themselves in the Monday window once CI
+passes, which deploys and restarts the box. Majors, digest-only changes, herdr
+and oh-my-zsh each wait for a human. Don't replace a pin with `latest`.
 
 ## Commits
 

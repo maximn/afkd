@@ -5,7 +5,6 @@
     "helpers:pinGitHubActionDigests"
   ],
   "semanticCommits": "enabled",
-  "rebaseWhen": "conflicted",
   "customManagers": [
     {
       "customType": "regex",
@@ -45,7 +44,7 @@
       ]
     },
     {
-      "description": "Patch and minor bumps land unattended once the image builds and every binary still runs. Majors always wait for a human.",
+      "description": "Patch and minor bumps land unattended once the image builds and every binary still runs. Majors always wait for a human, and so do digest-only changes: a digest moving under an unchanged tag is the event pinning exists to surface. The release age keeps a same-day release (and its same-day yank) out of the box, and timestamp-optional stops a datasource without release dates from silently never updating. Merges wait for the Monday window because a merge deploys, and a deploy recreates the container.",
       "matchManagers": [
         "custom.regex",
         "dockerfile"
@@ -54,17 +53,48 @@
         "patch",
         "minor"
       ],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": true,
-      "platformAutomerge": true
+      "platformAutomerge": true,
+      "automergeSchedule": [
+        "before 6am on monday"
+      ]
     },
     {
-      "description": "herdr is pre-1.0 and ships weekly, so a 0.x minor is a breaking change in practice - the one bump worth eyeballing.",
+      "description": "Debian's dated tags (trixie-20261027) are not a version Renovate's docker versioning can parse, so without this it only ever moved the digest and the base never advanced. A stale base also keeps CI's cached apt layer stale, which is how a fixed linux-libc-dev CVE blocked publishing twice. Year/month/day as major/minor/patch lets a refresh automerge within a year; -slim does not match.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "debian"
+      ],
+      "versioning": "regex:^trixie-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})$"
+    },
+    {
+      "description": "herdr gets its own PR: each bump means hand-editing its per-arch sha256s (it publishes no checksum file), and it is pre-1.0 and ships weekly, so a 0.x minor is a breaking change in practice. In the toolchain group it would hold back every automerge each time it moved.",
       "matchDepNames": [
         "herdrdev/herdr"
+      ],
+      "groupName": "herdr"
+    },
+    {
+      "description": "herdr and corepack are pre-1.0, so a 0.x minor is a breaking change in practice - herdr ships weekly, and corepack 0.35.0 put its breaking changes in a minor. The bumps worth eyeballing.",
+      "matchDepNames": [
+        "herdrdev/herdr",
+        "corepack"
       ],
       "matchUpdateTypes": [
         "minor"
       ],
+      "automerge": false
+    },
+    {
+      "description": "oh-my-zsh has no tags or checksums and every interactive shell sources it, so a new master commit is read before it lands. Its own PR, so that never holds back the toolchain group.",
+      "matchDepNames": [
+        "https://github.com/ohmyzsh/ohmyzsh"
+      ],
+      "groupName": "oh-my-zsh",
       "automerge": false
     },
     {
