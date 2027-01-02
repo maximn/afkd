@@ -112,42 +112,52 @@ if [ -z "${GIT_USER_NAME:-}" ] || [ -z "${GIT_USER_EMAIL:-}" ]; then
   echo "warning: GIT_USER_NAME and/or GIT_USER_EMAIL are unset - git will refuse to commit until you set them." >&2
 fi
 
+# Writes the private key held in the variable named $1 to $2, as dev's and
+# private to it, and fails -- with nothing left behind -- when the value is not
+# a key. $3 names what is skipped without it.
+#
+# The format has flip-flopped between base64 and raw four times (see 246779d,
+# 68e6a7f, f39b1d7): each form works in one Coolify setup and breaks the
+# other, and the docs have been out of sync with the code since 45350b9.
+# Accept both and stop guessing. CRs are stripped because Coolify can hand
+# back CRLF, which makes openssl fail with an opaque libcrypto error (ce7058e).
+# umask so the key is never briefly world-readable between write and chmod.
+# A bash substring match rather than `printf | grep -q`: under pipefail a
+# grep that finds its match and exits first leaves printf to die of SIGPIPE,
+# and the pipeline then reports 141 even though the key is a PEM. Only a key
+# larger than the pipe buffer could actually trigger it, which is not a key
+# anyone has -- but the match needs no subprocess either way.
+install_private_key() {
+  local name="$1" dest="$2" skipped="$3"
+  local value="${!name}"
+  if [[ "$value" == *"-----BEGIN"* ]]; then
+    (umask 077; printf '%s\n' "$value" | sed 's/\r$//' > "$dest")
+  else
+    (umask 077; printf '%s' "$value" | tr -d '\r\n' | base64 -d > "$dest" 2>/dev/null) || true
+  fi
+
+  # A bad key must not stop sshd from coming up - you need a way in to fix it.
+  if ! grep -q -- '-----BEGIN' "$dest" 2>/dev/null; then
+    echo "warning: ${name} is neither a PEM private key nor base64-encoded one; skipping ${skipped}" >&2
+    rm -f "$dest"
+    return 1
+  fi
+  # ssh rejects a key file whose last line has no trailing newline
+  if [ -n "$(tail -c1 "$dest")" ]; then
+    echo >> "$dest"
+  fi
+  chown dev:dev "$dest"
+  chmod 600 "$dest"
+}
+
 # GitHub SSH key (via GITHUB_SSH_KEY env var). Under the runtime directory
 # like every other secret, and wired in through the system ssh_config.d, so
 # ~/.ssh/config stays the user's own.
 GITHUB_KEY="$RUNTIME_DIR/github_ed25519"
-if [ -n "${GITHUB_SSH_KEY:-}" ]; then
-  # This has flip-flopped between base64 and raw four times (see 246779d,
-  # 68e6a7f, f39b1d7): each form works in one Coolify setup and breaks the
-  # other, and the docs have been out of sync with the code since 45350b9.
-  # Accept both and stop guessing. CRs are stripped because Coolify can hand
-  # back CRLF, which makes openssl fail with an opaque libcrypto error (ce7058e).
-  # umask so the key is never briefly world-readable between write and chmod.
-  # A bash substring match rather than `printf | grep -q`: under pipefail a
-  # grep that finds its match and exits first leaves printf to die of SIGPIPE,
-  # and the pipeline then reports 141 even though the key is a PEM. Only a key
-  # larger than the pipe buffer could actually trigger it, which is not a key
-  # anyone has -- but the match needs no subprocess either way.
-  if [[ "${GITHUB_SSH_KEY}" == *"-----BEGIN"* ]]; then
-    (umask 077; printf '%s\n' "${GITHUB_SSH_KEY}" | sed 's/\r$//' > "$GITHUB_KEY")
-  else
-    (umask 077; printf '%s' "${GITHUB_SSH_KEY}" | tr -d '\r\n' | base64 -d > "$GITHUB_KEY" 2>/dev/null) || true
-  fi
-
-  # A bad key must not stop sshd from coming up - you need a way in to fix it.
-  if grep -q -- '-----BEGIN' "$GITHUB_KEY" 2>/dev/null; then
-    # ssh rejects a key file whose last line has no trailing newline
-    if [ -n "$(tail -c1 "$GITHUB_KEY")" ]; then
-      echo >> "$GITHUB_KEY"
-    fi
-    chown dev:dev "$GITHUB_KEY"
-    chmod 600 "$GITHUB_KEY"
-    gh_key_ok=1
-  else
-    echo "warning: GITHUB_SSH_KEY is neither a PEM private key nor base64-encoded one; skipping GitHub SSH setup" >&2
-    rm -f "$GITHUB_KEY"
-    gh_key_ok=0
-  fi
+gh_key_ok=0
+if [ -n "${GITHUB_SSH_KEY:-}" ] \
+   && install_private_key GITHUB_SSH_KEY "$GITHUB_KEY" 'GitHub SSH setup'; then
+  gh_key_ok=1
 fi
 
 if [ "${gh_key_ok:-0}" = "1" ]; then
@@ -173,6 +183,53 @@ Host github.com
   IdentitiesOnly yes
 SSHCFG
   chmod 644 /etc/ssh/ssh_config.d/50-github.conf
+fi
+
+# Commit signing (via GIT_SIGNING_KEY env var). Repos that require verified
+# signatures block every PR an unsigned box opens, and a forwarded agent signs
+# only while someone is attached -- never for an agent working alone.
+#
+# Its own variable rather than GITHUB_SSH_KEY by default: GitHub shows a
+# signature from a key not registered there for signing as Unverified, which
+# is worse than no signature, so a deployment opts in once it has registered
+# one. Setting both to the same value reuses the GitHub key.
+#
+# System-level like the identity, so a ~/.gitconfig of the user's own still
+# wins. Cleared first on every boot, because /etc survives a restart: a key
+# that is gone or cannot sign must never leave commit.gpgsign on, or every
+# commit fails.
+SIGNING_KEY="$RUNTIME_DIR/git_signing_key"
+ALLOWED_SIGNERS="$RUNTIME_DIR/allowed_signers"
+for setting in gpg.format user.signingkey commit.gpgsign tag.gpgsign gpg.ssh.allowedSignersFile; do
+  git config --system --unset-all "$setting" || true
+done
+rm -f "$SIGNING_KEY" "$ALLOWED_SIGNERS"
+
+if [ -n "${GIT_SIGNING_KEY:-}" ] \
+   && install_private_key GIT_SIGNING_KEY "$SIGNING_KEY" 'commit signing'; then
+  # Nothing on the box can answer a passphrase prompt. Checked as dev, who
+  # is the one signing.
+  if signing_pubkey="$(runuser -u dev -- ssh-keygen -y -P '' -f "$SIGNING_KEY" 2>/dev/null)"; then
+    git config --system gpg.format ssh
+    git config --system user.signingkey "$SIGNING_KEY"
+    git config --system commit.gpgsign true
+    git config --system tag.gpgsign true
+
+    if [ -n "${GIT_USER_EMAIL:-}" ]; then
+      (umask 022; printf '%s namespaces="git" %s\n' "${GIT_USER_EMAIL}" "$signing_pubkey" > "$ALLOWED_SIGNERS")
+      git config --system gpg.ssh.allowedSignersFile "$ALLOWED_SIGNERS"
+    else
+      echo "warning: GIT_USER_EMAIL is unset - commits are signed with GIT_SIGNING_KEY, but git has no signer to verify them against, and GitHub verifies a signature only for a commit whose email is verified on the account." >&2
+    fi
+
+    # Printed in full because registering it is the step that is easy to miss,
+    # and the container log is where a deployment is watched while set up.
+    signing_fingerprint="$(ssh-keygen -lf - <<<"$signing_pubkey" | cut -d' ' -f2)"
+    echo "commit signing key ${signing_fingerprint} - add it on GitHub as a Signing Key (https://github.com/settings/ssh/new): ${signing_pubkey}"
+  else
+    echo "warning: GIT_SIGNING_KEY is passphrase-protected or not a usable private key, and nothing on the box can enter a passphrase; commits stay unsigned" >&2
+    rm -f "$SIGNING_KEY"
+  fi
 fi
 
 # Forward container env vars to SSH sessions. Values can hold spaces, quotes

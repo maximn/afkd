@@ -8,6 +8,22 @@ load helpers
 
 setup_file() {
   generate_keypair
+  generate_signing_keys
+}
+
+# A signing key distinct from the login/GitHub key, so a test can tell which
+# of the two actually signed, plus a passphrase-protected one that must be
+# refused.
+generate_signing_keys() {
+  local dir="${BATS_FILE_TMPDIR}/signing"
+  mkdir -p "$dir"
+  ssh-keygen -q -t ed25519 -N '' -C 'signing@test' -f "$dir/id"
+  ssh-keygen -q -t ed25519 -N 'hunter2' -C 'locked@test' -f "$dir/locked"
+  export SIGNING_PRIVKEY SIGNING_PUBKEY_BARE SIGNING_FINGERPRINT LOCKED_SIGNING_PRIVKEY
+  SIGNING_PRIVKEY="$(cat "$dir/id")"
+  SIGNING_PUBKEY_BARE="$(cut -d' ' -f1,2 "$dir/id.pub")"
+  SIGNING_FINGERPRINT="$(ssh-keygen -lf "$dir/id.pub" | cut -d' ' -f2)"
+  LOCKED_SIGNING_PRIVKEY="$(cat "$dir/locked")"
 }
 
 teardown() {
@@ -324,6 +340,164 @@ assert_github_key_usable() {
   [ "$output" = "dev 600" ]
 
   assert_ssh_uses_github_key
+}
+
+# --- GIT_SIGNING_KEY ---------------------------------------------------------
+#
+# Repos that require verified signatures block every PR an unattended agent
+# opens from an unsigned box. The key is the deployment's, like the GitHub
+# key: under /run, rebuilt on every boot, wired in through /etc/gitconfig so a
+# ~/.gitconfig of the user's own still wins.
+
+SIGNING_KEY=/run/afkd/git_signing_key
+IDENTITY=(-e GIT_USER_NAME='Ada Lovelace' -e GIT_USER_EMAIL='ada@example.com')
+
+# Commits as dev, the way an agent in a session does, and prints git's
+# signature status for it: G good, N none.
+commit_as_dev() {
+  as_dev sh -c 'rm -rf /tmp/signed && git init -q /tmp/signed \
+    && git -C /tmp/signed commit -q --allow-empty -m test \
+    && git -C /tmp/signed log -1 --format=%G?'
+}
+
+assert_signs_with_signing_key() {
+  run commit_as_dev
+  [ "$status" -eq 0 ]
+  [ "$output" = G ]
+
+  run as_dev git -C /tmp/signed log -1 --format=%GK
+  [ "$output" = "$SIGNING_FINGERPRINT" ]
+
+  run as_dev git -C /tmp/signed verify-commit HEAD
+  [ "$status" -eq 0 ]
+}
+
+# A key that cannot sign must never leave commit.gpgsign on: every commit
+# would then fail, and an unattended agent would stall on it.
+assert_commits_unsigned() {
+  run commit_as_dev
+  [ "$status" -eq 0 ]
+  [ "$output" = N ]
+
+  run in_box git config --system --get-regexp '^(gpg\.|commit\.gpgsign|tag\.gpgsign|user\.signingkey)'
+  [ -z "$output" ]
+
+  run in_box test -e "$SIGNING_KEY"
+  [ "$status" -ne 0 ]
+}
+
+@test "signs commits with GIT_SIGNING_KEY as a raw PEM key" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" -e GIT_SIGNING_KEY="$SIGNING_PRIVKEY"
+  wait_ready
+
+  assert_signs_with_signing_key
+
+  run in_box git config --system commit.gpgsign
+  [ "$output" = true ]
+  run in_box git config --system tag.gpgsign
+  [ "$output" = true ]
+}
+
+@test "accepts GIT_SIGNING_KEY as base64" {
+  local b64
+  b64="$(printf '%s\n' "$SIGNING_PRIVKEY" | base64 | tr -d '\n')"
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" -e GIT_SIGNING_KEY="$b64"
+  wait_ready
+
+  assert_signs_with_signing_key
+}
+
+@test "keeps the signing key under /run, private to dev, and out of home" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" -e GIT_SIGNING_KEY="$SIGNING_PRIVKEY"
+  wait_ready
+
+  run in_box stat -c '%U %a' "$SIGNING_KEY"
+  [ "$output" = "dev 600" ]
+
+  run in_box test -e /home/dev/.gitconfig
+  [ "$status" -ne 0 ]
+
+  run in_box find /home/dev -path /home/dev/.cache -prune -o -name '*signing*' -print
+  [ -z "$output" ]
+}
+
+@test "logs the signing key's public half for registering on GitHub" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" -e GIT_SIGNING_KEY="$SIGNING_PRIVKEY"
+  wait_ready
+
+  run box_logs
+  [[ "$output" == *"$SIGNING_FINGERPRINT"* ]]
+  [[ "$output" == *"$SIGNING_PUBKEY_BARE"* ]]
+}
+
+@test "leaves commits unsigned when GIT_SIGNING_KEY is unset" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}"
+  wait_ready
+
+  assert_commits_unsigned
+}
+
+@test "survives a malformed GIT_SIGNING_KEY and leaves commits working" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" -e GIT_SIGNING_KEY="this is not a key"
+  wait_ready
+
+  run box_logs
+  [[ "$output" == *"warning: GIT_SIGNING_KEY"* ]]
+
+  assert_commits_unsigned
+}
+
+@test "refuses a passphrase-protected GIT_SIGNING_KEY" {
+  # Nothing on the box can answer the passphrase prompt, so with gpgsign on
+  # every commit would fail.
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" -e GIT_SIGNING_KEY="$LOCKED_SIGNING_PRIVKEY"
+  wait_ready
+
+  run box_logs
+  [[ "$output" == *"warning: GIT_SIGNING_KEY"*"passphrase"* ]]
+
+  assert_commits_unsigned
+}
+
+@test "signs with GIT_SIGNING_KEY independently of GITHUB_SSH_KEY" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" \
+    -e GITHUB_SSH_KEY="$PRIVKEY" -e GIT_SIGNING_KEY="$SIGNING_PRIVKEY"
+  wait_ready
+
+  assert_ssh_uses_github_key
+  assert_signs_with_signing_key
+}
+
+@test "signs without GIT_USER_EMAIL, but cannot name a signer to verify against" {
+  start_box -e SSH_PUBLIC_KEYS="$PUBKEY" -e GIT_USER_NAME='Ada Lovelace' \
+    -e GIT_SIGNING_KEY="$SIGNING_PRIVKEY"
+  wait_ready
+
+  run box_logs
+  [[ "$output" == *"warning: GIT_USER_EMAIL is unset - commits are signed"* ]]
+
+  run in_box git config --system gpg.ssh.allowedSignersFile
+  [ "$status" -ne 0 ]
+
+  run as_dev sh -c 'rm -rf /tmp/signed && git init -q /tmp/signed \
+    && git -C /tmp/signed -c user.email=ada@example.com commit -q --allow-empty -m test \
+    && git -C /tmp/signed cat-file commit HEAD'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"-----BEGIN SSH SIGNATURE-----"* ]]
+}
+
+@test "a ~/.gitconfig of the user's own overrides the deployment's signing" {
+  local vol
+  vol="$(make_volume)"
+  seed_home "$vol" 'git config --global commit.gpgsign false'
+
+  HOME_VOL="$vol" start_box -e SSH_PUBLIC_KEYS="$PUBKEY" "${IDENTITY[@]}" \
+    -e GIT_SIGNING_KEY="$SIGNING_PRIVKEY"
+  wait_ready
+
+  run commit_as_dev
+  [ "$status" -eq 0 ]
+  [ "$output" = N ]
 }
 
 # --- env forwarding -----------------------------------------------------------

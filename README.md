@@ -191,7 +191,8 @@ bats --print-output-on-failure tests/
 
 The suite boots the real image for every case, because each entrypoint bug this
 repo has shipped was only visible at runtime. `tests/entrypoint.bats` covers key
-installation, the `GITHUB_SSH_KEY` formats and forwarded-env quoting;
+installation, the `GITHUB_SSH_KEY` formats, commit signing and forwarded-env
+quoting;
 `tests/ssh.bats` proves a real login works; `tests/migrate.bats` runs
 `afkd-migrate` against volumes laid out the way root-era images left them;
 `tests/compose.bats` boots `docker-compose.yaml`, checks it declares every
